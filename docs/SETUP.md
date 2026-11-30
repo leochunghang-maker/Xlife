@@ -21,6 +21,8 @@ Xlife works fully offline in **local-only mode** with no setup. This guide cover
 
 > Never commit `.env`, keys, health data or personal photos. Only the Supabase **anon** key may go in `VITE_` variables. The **service-role** key and the **OpenAI** key must exist only as Supabase secrets.
 
+> GitHub Actions (`.github/workflows/ci.yml`) runs lint, the production build, and the Linux e2e / security / AI suites on every push to `main` and every pull request. The workflow does not use cloud or AI secrets and does not enable or deploy Cloud. It is not a substitute for on-device or live Supabase/AI verification.
+
 ---
 
 ## 1. Run on iPhone (local-only)
