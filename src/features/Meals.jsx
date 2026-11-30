@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import { Utensils, Sparkles, Trash2, Plus, ImagePlus, Star, ScanBarcode } from "lucide-react";
 import { readLocalJSON, writeLocalJSON, createId } from "../lib/storage";
 import { fileToPersistentDataUrl } from "../lib/photos";
+import { isPhotoRef, releasePhotoRef, scheduleOrphanPhotoSweep } from "../lib/photoStore";
 import { Button, SoftCard, SectionTitle } from "../components/ui.jsx";
 import { todayISO } from "../lib/dates";
 import { mealSuggestions, loadRestaurantCatalog, createRestaurantRecord, cuisineCategories, suggestionKey, getMealTypeForNow, getCuisineFallbackRestaurant, getSmartFoodSuggestions } from "../lib/food";
@@ -156,6 +157,7 @@ export function Meals({ log, setLog }) {
     setLog((current) => ({ ...current, meals: (current.meals || []).filter((item, i) => (meal.id ? item.id !== meal.id : i !== index)) }));
     // Keep recommendations/history consistent with the deletion.
     if (meal.id) setMealHistory((current) => current.filter((item) => item.id !== meal.id));
+    scheduleOrphanPhotoSweep();
   }
 
   function pickSuggestion(s) {
@@ -178,6 +180,7 @@ export function Meals({ log, setLog }) {
     const restaurant = restaurantCatalog.find((item) => item.id === restaurantId);
     if (!window.confirm(`Delete ${restaurant?.name || "this restaurant"} and its notes/photos?`)) return;
     setRestaurantCatalog(restaurantCatalog.filter((restaurant) => restaurant.id !== restaurantId));
+    scheduleOrphanPhotoSweep();
   }
 
   function deleteMenuItem(restaurantId, itemId) {
@@ -187,6 +190,7 @@ export function Meals({ log, setLog }) {
         ? { ...restaurant, menu_items: restaurant.menu_items.filter((item) => item.id !== itemId), updatedAt: now }
         : restaurant
     )));
+    scheduleOrphanPhotoSweep();
   }
 
   // "Add to meal" used to only pre-fill the form at the top of the page, so
@@ -306,7 +310,11 @@ export function Meals({ log, setLog }) {
     event.target.value = "";
     if (!file) return;
     const photoUrl = await fileToPersistentDataUrl(file).catch(() => "");
-    if (photoUrl) setRestaurantForm((current) => ({ ...current, photo_url: photoUrl }));
+    if (!photoUrl) return;
+    setRestaurantForm((current) => {
+      if (isPhotoRef(current.photo_url) && current.photo_url !== photoUrl) releasePhotoRef(current.photo_url);
+      return { ...current, photo_url: photoUrl };
+    });
   }
 
   async function handleFoodPhotoUpload(event) {
@@ -315,8 +323,14 @@ export function Meals({ log, setLog }) {
     if (!file) return;
     const photoUrl = await fileToPersistentDataUrl(file).catch(() => "");
     if (!photoUrl) return;
-    setFoodPhotoPreview(photoUrl);
-    setForm((current) => ({ ...current, photo_url: photoUrl }));
+    setFoodPhotoPreview((current) => {
+      if (isPhotoRef(current) && current !== photoUrl) releasePhotoRef(current);
+      return photoUrl;
+    });
+    setForm((current) => {
+      if (isPhotoRef(current.photo_url) && current.photo_url !== photoUrl) releasePhotoRef(current.photo_url);
+      return { ...current, photo_url: photoUrl };
+    });
   }
 
   return <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">

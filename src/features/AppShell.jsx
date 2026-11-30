@@ -13,6 +13,7 @@ import { Health } from "./Health.jsx";
 import { Entertainment } from "./Entertainment.jsx";
 import { Settings } from "./Settings.jsx";
 import { maybeAutoBackup } from "../lib/cloudAuto";
+import { isPhotoRef, releasePhotoRef, scheduleOrphanPhotoSweep } from "../lib/photoStore";
 
 export function AppShell({ user, onLogout }) {
   // Camera-first: the app opens on Snaps after sign-in / onboarding.
@@ -24,8 +25,11 @@ export function AppShell({ user, onLogout }) {
   // Owned here (not inside Snaps) and mirrored to localStorage so it survives a
   // Snaps remount or a WebView reload while the native camera was open.
   const [pendingSnap, setPendingSnapState] = useState(() => readLocalJSON("xlife_pending_snap", null));
+  const pendingSnapRef = useRef(pendingSnap);
 
   function setPendingSnap(nextSnap) {
+    const previous = pendingSnapRef.current;
+    pendingSnapRef.current = nextSnap || null;
     setPendingSnapState(nextSnap);
     if (nextSnap) {
       writeLocalJSON("xlife_pending_snap", nextSnap);
@@ -36,6 +40,8 @@ export function AppShell({ user, onLogout }) {
         // ignore
       }
     }
+    if (isPhotoRef(previous?.url) && previous.url !== nextSnap?.url) releasePhotoRef(previous.url);
+    scheduleOrphanPhotoSweep();
   }
 
   // Persist today's log. Writes are debounced because the log can contain

@@ -89,6 +89,89 @@ async function seeded(page, extra = {}) {
   await ctx.close();
 }
 
+{
+  const { page, errors, ctx } = await newPage();
+  await seeded(page);
+  const TINY = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAGd/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPwB//9k=";
+  await page.evaluate(async ([tiny, today]) => {
+    const openDb = () => new Promise((resolve, reject) => {
+      const request = indexedDB.open("xlife", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("photos");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const db = await openDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("photos", "readwrite");
+      tx.objectStore("photos").put(tiny, "keep-me");
+      tx.objectStore("photos").put(tiny, "orphan-me");
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    localStorage.setItem("dayflow_log", JSON.stringify({ date: today, notes: "", meals: [], snaps: [{ id: "keep", url: "xlife-photo:keep-me", type: "memory", date: today }] }));
+  }, [TINY, TODAY]);
+  await page.reload();
+  await page.locator("h1").first().waitFor();
+  const result = await page.waitForFunction(async () => {
+    const keys = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("xlife", 1);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction("photos", "readonly");
+        const req = tx.objectStore("photos").getAllKeys();
+        req.onsuccess = () => resolve(req.result.map(String));
+        req.onerror = () => reject(req.error);
+      };
+      request.onerror = () => reject(request.error);
+    });
+    if (!keys.includes("keep-me")) return null;
+    if (keys.includes("orphan-me")) return null;
+    return keys;
+  }, { timeout: 8000 });
+  const keys = await result.jsonValue();
+  ok("R4 startup sweep deletes unreferenced photo files only", Array.isArray(keys) && keys.includes("keep-me") && !keys.includes("orphan-me"), JSON.stringify(keys));
+  ok("R4 no errors", errors.length === 0, errors.join(" | "));
+  await ctx.close();
+}
+
+{
+  const { page, errors, ctx } = await newPage();
+  await seeded(page);
+  const TINY = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAGd/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPwB//9k=";
+  await page.evaluate(async ([tiny]) => {
+    const openDb = () => new Promise((resolve, reject) => {
+      const request = indexedDB.open("xlife", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("photos");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const db = await openDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("photos", "readwrite");
+      tx.objectStore("photos").put(tiny, "maybe-orphan");
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    localStorage.setItem("dayflow_log", "{not-json xlife-photo:maybe-orphan");
+  }, [TINY]);
+  await page.reload();
+  await page.locator("h1").first().waitFor();
+  await page.waitForTimeout(1200);
+  const stillThere = await page.evaluate(async () => new Promise((resolve, reject) => {
+    const request = indexedDB.open("xlife", 1);
+    request.onsuccess = () => {
+      const tx = request.result.transaction("photos", "readonly");
+      const req = tx.objectStore("photos").get("maybe-orphan");
+      req.onsuccess = () => resolve(Boolean(req.result));
+      req.onerror = () => reject(req.error);
+    };
+    request.onerror = () => reject(request.error);
+  }));
+  ok("R4 corrupt record with a photo prefix does not delete files", stillThere === true);
+  ok("R4 no errors after uncertain sweep", errors.length === 0, errors.join(" | "));
+  await ctx.close();
+}
+
 await browser.close();
 console.log(results.join("\n"));
 if (results.some((r) => r.startsWith("FAIL"))) process.exit(1);
