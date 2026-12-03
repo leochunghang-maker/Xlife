@@ -65,7 +65,7 @@ device and keeps data in on-device `localStorage`. Nothing syncs to a cloud yet.
 ## 2c. Reliability pass 3 (branch `fix/reliability-pass-3`)
 - Snaps only clears the pending photo and says "saved" after today's log has been written and confirmed. A full-storage failure keeps the photo on screen for a retry.
 - Offline backup / restore lives in Settings: a versioned JSON package (`xlife-backup` v1) includes photos (read back from Filesystem / IndexedDB) and the documented `dayflow_*` / `xlife_*` keys (My foods, Together / countdowns, partner connection, preferences, …). Restore is add-only and will not let a blank same-day log replace a richer one.
-- The same same-day merge / "don't upsert a blank log over a richer one" rule is used by the still-disabled cloud backup/restore path. **Do not enable Xlife Cloud sharing until the later permission and account-isolation work is done.**
+- The same same-day merge / "don't upsert a blank log over a richer one" rule is used by the still-disabled cloud backup/restore path. Account isolation and consent-only pairing landed in PR #5; **do not enable Xlife Cloud sharing until migrations are deployed and live verification is done.**
 - Photo existence is checked with stat/read-back, not by generating a URI. Native and web photo writes are verified the same way, including migration.
 - Crossing midnight clears `sets[].done` as well as `exercise.done`, while keeping last weights/reps.
 - `npm run test:e2e` now fails the process on any FAIL (unit + browser suites).
@@ -86,6 +86,10 @@ device and keeps data in on-device `localStorage`. Nothing syncs to a cloud yet.
 - Executable pure/browser lock tests, Deno check/unit tests and actual isolated SQL privilege/concurrency tests. See [LOCK_AI_HARDENING.md](LOCK_AI_HARDENING.md) for limits, migration instructions and honest limitations.
 - **No merge, deployment, live AI/Supabase calls or enablement. Cloud/AI stay disabled pending review and separate live verification.**
 
+## 2f. Orphan photo cleanup and GitHub CI (on main after PRs #4–#6)
+- Local photo files are swept only when they are verified unreferenced in persisted `dayflow_*` / `xlife_*` records (including the pending snap). In-flight captures are held; unreadable records that mention a photo ref fail closed and delete nothing. Mid-migration saves cannot be swept. Upload-cache keys are not treated as a reason to keep a file. Old inline `data:image/` photos are never deleted. There is still no cloud delete propagation.
+- GitHub Actions (`.github/workflows/ci.yml`) runs lint, the production build, `test:e2e`, `test:security` (including isolated SQL) and `test:ai` on Linux with no cloud/AI secrets and fails the job on any FAIL. This does not cover a physical iPhone, Xcode, live Supabase or paid AI.
+
 ## 3. Backlog (what's left)
 
 ### Needs you (credentials / device)
@@ -101,11 +105,10 @@ device and keeps data in on-device `localStorage`. Nothing syncs to a cloud yet.
 
 ### Next engineering
 - Two-way sync with conflict resolution (today: upload is idempotent, restore is additive, and there are no deletes in the cloud).
-- Delete orphaned photos (deleting a record doesn't remove its file yet), plus cloud delete propagation.
+- Cloud delete propagation for photos whose local records were removed (local orphan cleanup landed in pass 2f).
 - Realtime partner updates (Supabase Realtime), and shared plans that both partners can edit.
 - iOS WidgetKit extension (partner's latest snap, days together, countdown) using an App Group.
 - HealthKit sleep import, a nearby-restaurants provider, and live entertainment data. Each needs a provider or entitlement decision.
-- CI: run lint, build, Playwright smoke tests and the RLS test on every PR.
 
 ### Done in pass 1 (reliability, needs iPhone verification)
 - [x] Snaps first-capture review screen. The pending photo state moved into `AppShell` and is mirrored to `xlife_pending_snap`. Captures are guarded against re-entry, and cancel and permission errors are handled.
@@ -191,10 +194,10 @@ Researched on 2026-11-12. Effort: S is under a day, M is 2–5 days, L is 1–3 
 | `xlife_couple` | `{ anniversary, countdowns[] }` | Us → Together (pass 3) |
 | `xlife_daily_answers` | `{ [date]: { question, answer } }` | Us → Question of the day (pass 3) |
 | `xlife_my_foods` | favourite foods array | Meals → Quick add (pass 3) |
-| `xlife_cloud_status`, `xlife_cloud_uploaded_photos` | last backup, uploaded photo refs | Xlife Cloud (pass 3) |
+| `xlife_cloud_status`, `xlife_cloud_uploaded_photos`, `xlife_cloud_uploaded_photos:<uid>` | last backup, uploaded photo refs (UID-scoped cache; the unscoped key is preserved but not trusted) | Xlife Cloud (pass 3 / 4) |
 | `sb-*-auth-token` | Supabase session (tokens, never the password) | supabase-js, only when Cloud is configured |
 
-Photos: records now hold `xlife-photo:<id>` references. The image files live in `Directory.Data/photos/<id>.jpg` on iOS and in IndexedDB `xlife/photos` on the web. Old `data:image/...` values are still rendered, and they are migrated at startup. A key is rewritten only after every photo in it has been saved and read back. A key that changes during the migration is skipped and retried on the next launch.
+Photos: records now hold `xlife-photo:<id>` references. The image files live in `Directory.Data/photos/<id>.jpg` on iOS and in IndexedDB `xlife/photos` on the web. Old `data:image/...` values are still rendered, and they are migrated at startup. A key is rewritten only after every photo in it has been saved and read back. A key that changes during the migration is skipped and retried on the next launch. After a successful migration pass, unreferenced store files may be deleted; inline photos and uncertain records are left alone. Cloud copies are not deleted by this sweep.
 
 Shapes extended without renaming anything:
 - Exercise entries gain `sets[]`. The legacy `weight`/`reps`/`done` fields are kept and mirror set 1.

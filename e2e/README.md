@@ -39,3 +39,7 @@ See `docs/SECURITY_MODEL.md` for coverage and limitations. The normal production
 - `test:sql` / `test:security` now execute quota privileges/UTC/fail-closed tests
   and 40 real concurrent SQL connections against the isolated database.
 See `docs/LOCK_AI_HARDENING.md` for migration and device/live-test limitations.
+
+## GitHub Actions
+
+`npm run test:ci` (used by `.github/workflows/ci.yml` after lint and `npm run build`) starts a local production preview, runs `test:e2e`, then `test:security` and `test:ai`. It forces `VITE_ENABLE_CLOUD=false` and `VITE_ENABLE_AI_NUTRITION=false` and does not read a developer `.env`. Chrome is located with `CHROME_PATH` when provided. Any FAIL exits nonzero and fails the CI job. Physical iPhone, Xcode, live Supabase and paid AI calls are not part of this workflow.

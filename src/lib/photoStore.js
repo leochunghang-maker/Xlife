@@ -17,6 +17,169 @@ const DB_NAME = "xlife";
 const STORE = "photos";
 const urlCache = new Map();
 
+// Optional in-memory backend used only by Node unit tests.
+let testPhotoStore = null;
+export function installTestPhotoStore(adapter = null) {
+  testPhotoStore = adapter;
+  if (!adapter) {
+    heldPhotoRefs.clear();
+    urlCache.clear();
+  }
+}
+
+const heldPhotoRefs = new Set();
+export function holdPhotoRef(ref) {
+  if (isPhotoRef(ref)) heldPhotoRefs.add(ref);
+}
+export function releasePhotoRef(ref) {
+  if (isPhotoRef(ref)) heldPhotoRefs.delete(ref);
+}
+
+let maintenance = Promise.resolve();
+function withPhotoMaintenance(fn) {
+  let release;
+  const ready = new Promise((resolve) => { release = resolve; });
+  const started = maintenance.then(() => {});
+  maintenance = started.then(() => ready);
+  return started.then(fn, fn).finally(() => release());
+}
+
+function isAppStorageKey(key) {
+  return Boolean(key) && (key.startsWith("dayflow_") || key.startsWith("xlife_"));
+}
+
+function isUploadCacheKey(key) {
+  return key === "xlife_cloud_uploaded_photos" || key.startsWith("xlife_cloud_uploaded_photos:");
+}
+
+export function readAppStorageSnapshot(storage) {
+  const keys = {};
+  if (!storage) return { keys, uncertain: true, reason: "no-storage" };
+  let names;
+  try {
+    names = [];
+    for (let i = 0; i < storage.length; i += 1) names.push(storage.key(i));
+  } catch {
+    return { keys, uncertain: true, reason: "cannot-list-keys" };
+  }
+  for (const key of names) {
+    if (!isAppStorageKey(key)) continue;
+    try {
+      keys[key] = storage.getItem(key);
+    } catch {
+      return { keys, uncertain: true, reason: `unreadable:${key}` };
+    }
+  }
+  return { keys, uncertain: false, reason: "" };
+}
+
+function snapshotsEqual(a, b) {
+  if (!a || !b || a.uncertain || b.uncertain) return false;
+  const aKeys = Object.keys(a.keys).sort();
+  const bKeys = Object.keys(b.keys).sort();
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key, i) => key === bKeys[i] && a.keys[key] === b.keys[key]);
+}
+
+export function collectReferencedPhotoRefsFromSnapshot(snapshot) {
+  const refs = new Set();
+  if (!snapshot || snapshot.uncertain) return { refs, uncertain: true, reason: snapshot?.reason || "uncertain" };
+  for (const [key, raw] of Object.entries(snapshot.keys)) {
+    if (raw == null || raw === "" || isUploadCacheKey(key)) continue;
+    if (isPhotoRef(raw)) {
+      refs.add(raw);
+      continue;
+    }
+    const maybeJson = raw.includes(PHOTO_REF_PREFIX) || /^\s*[[{"]/.test(raw);
+    if (!maybeJson) continue;
+    try {
+      collectPhotoRefs(JSON.parse(raw), refs);
+    } catch {
+      if (String(raw).includes(PHOTO_REF_PREFIX)) {
+        return { refs, uncertain: true, reason: `unparsed:${key}` };
+      }
+    }
+  }
+  return { refs, uncertain: false, reason: "" };
+}
+
+export function collectReferencedPhotoRefs(storage) {
+  return collectReferencedPhotoRefsFromSnapshot(readAppStorageSnapshot(storage));
+}
+
+// Fail closed: never delete when references are uncertain or storage changed.
+export function planOrphanPhotoSweep({ referenced = [], stored = [], held = [], uncertain = false } = {}) {
+  if (uncertain) return { deleteRefs: [], skip: "uncertain" };
+  const keep = new Set([...(referenced || []), ...(held || [])]);
+  const deleteRefs = [];
+  for (const ref of stored || []) {
+    if (!isPhotoRef(ref)) continue;
+    const id = photoRefId(ref);
+    if (!id || `${PHOTO_REF_PREFIX}${id}` !== ref) continue;
+    if (!keep.has(ref)) deleteRefs.push(ref);
+  }
+  return { deleteRefs, skip: "" };
+}
+
+export async function sweepOrphanPhotos({ storage } = {}) {
+  const store = storage || (typeof localStorage === "undefined" ? null : localStorage);
+  if (!store) return { deleted: [], skipped: "no-storage" };
+  return withPhotoMaintenance(async () => {
+    const first = readAppStorageSnapshot(store);
+    const firstRefs = collectReferencedPhotoRefsFromSnapshot(first);
+    if (first.uncertain || firstRefs.uncertain) {
+      return { deleted: [], skipped: "uncertain" };
+    }
+    let stored;
+    try {
+      stored = await listPhotoRefs();
+    } catch {
+      return { deleted: [], skipped: "uncertain" };
+    }
+    const second = readAppStorageSnapshot(store);
+    const secondRefs = collectReferencedPhotoRefsFromSnapshot(second);
+    if (second.uncertain || secondRefs.uncertain || !snapshotsEqual(first, second)) {
+      return { deleted: [], skipped: "changed" };
+    }
+    const planned = planOrphanPhotoSweep({
+      referenced: secondRefs.refs,
+      stored,
+      held: heldPhotoRefs,
+    });
+    const deleted = [];
+    for (const ref of planned.deleteRefs) {
+      const third = readAppStorageSnapshot(store);
+      const thirdRefs = collectReferencedPhotoRefsFromSnapshot(third);
+      if (
+        third.uncertain
+        || thirdRefs.uncertain
+        || !snapshotsEqual(second, third)
+        || thirdRefs.refs.has(ref)
+        || heldPhotoRefs.has(ref)
+      ) {
+        return { deleted, skipped: "changed" };
+      }
+      await deletePhoto(ref);
+      deleted.push(ref);
+    }
+    for (const ref of [...heldPhotoRefs]) {
+      if (secondRefs.refs.has(ref)) heldPhotoRefs.delete(ref);
+    }
+    return { deleted, skipped: "" };
+  });
+}
+
+let sweepTimer = null;
+export function scheduleOrphanPhotoSweep(delayMs = 800) {
+  if (typeof setTimeout !== "function") return sweepOrphanPhotos();
+  if (sweepTimer) clearTimeout(sweepTimer);
+  sweepTimer = setTimeout(() => {
+    sweepTimer = null;
+    sweepOrphanPhotos().catch(() => {});
+  }, delayMs);
+}
+
+
 export function isPhotoRef(value) {
   return typeof value === "string" && value.startsWith(PHOTO_REF_PREFIX);
 }
@@ -63,6 +226,10 @@ function refId(ref) {
 }
 
 async function writeAndVerify(id, dataUrl) {
+  if (testPhotoStore?.put) {
+    await testPhotoStore.put(id, dataUrl);
+    return;
+  }
   if (hasNativeFiles()) {
     const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
     if (!base64) throw new Error("Photo could not be verified after saving.");
@@ -85,6 +252,7 @@ export async function savePhotoWithRef(ref, dataUrl) {
   const id = refId(ref);
   await writeAndVerify(id, dataUrl);
   urlCache.delete(ref);
+  holdPhotoRef(ref);
 }
 
 // True only when the file / IndexedDB value can actually be read, not merely
@@ -93,6 +261,7 @@ export async function hasPhoto(ref) {
   if (!isPhotoRef(ref)) return false;
   const id = refId(ref);
   try {
+    if (testPhotoStore?.get) return Boolean(await testPhotoStore.get(id));
     if (hasNativeFiles()) {
       const { size } = await Filesystem.stat({ path: `photos/${id}.jpg`, directory: Directory.Data });
       if (size === 0) return false;
@@ -118,6 +287,7 @@ export async function savePhoto(dataUrl) {
   const ref = `${PHOTO_REF_PREFIX}${id}`;
   await writeAndVerify(id, dataUrl);
   urlCache.set(ref, dataUrl);
+  holdPhotoRef(ref);
   return ref;
 }
 
@@ -177,7 +347,8 @@ export async function deletePhoto(value) {
   const id = refId(value);
   urlCache.delete(value);
   try {
-    if (hasNativeFiles()) await Filesystem.deleteFile({ path: `photos/${id}.jpg`, directory: Directory.Data });
+    if (testPhotoStore?.delete) await testPhotoStore.delete(id);
+    else if (hasNativeFiles()) await Filesystem.deleteFile({ path: `photos/${id}.jpg`, directory: Directory.Data });
     else await idb("readwrite", (store) => store.delete(id));
   } catch {
     // Already gone.
@@ -194,12 +365,15 @@ export function collectPhotoRefs(value, out = new Set()) {
 
 // Every photo currently in the store, including ones no record points at.
 export async function listPhotoRefs() {
+  if (testPhotoStore?.list) {
+    return (await testPhotoStore.list()).map((id) => `${PHOTO_REF_PREFIX}${id}`);
+  }
   if (hasNativeFiles()) {
     try {
       const { files } = await Filesystem.readdir({ path: "photos", directory: Directory.Data });
       return (files || [])
         .map((file) => file.name || file)
-        .filter((name) => String(name).toLowerCase().endsWith(".jpg"))
+        .filter((name) => /^[a-zA-Z0-9-]+\.jpg$/i.test(String(name)))
         .map((name) => `${PHOTO_REF_PREFIX}${String(name).replace(/\.jpg$/i, "")}`);
     } catch {
       return [];
@@ -243,6 +417,10 @@ async function replaceInline(value, seen) {
 }
 
 export async function migrateInlinePhotos({ storage = window.localStorage } = {}) {
+  return withPhotoMaintenance(() => migrateInlinePhotosUnlocked({ storage }));
+}
+
+async function migrateInlinePhotosUnlocked({ storage }) {
   const report = { keys: 0, photos: 0, failedKeys: [] };
   const seen = new Map();
   const keys = [];

@@ -141,5 +141,50 @@ const yesterday = (() => {
   ok('U5 original restored owner can explicitly associate',readDataOwner().uid === uid);
 }
 
+const {
+  installTestPhotoStore, savePhoto, hasPhoto, listPhotoRefs, sweepOrphanPhotos,
+  planOrphanPhotoSweep, collectReferencedPhotoRefs, holdPhotoRef, releasePhotoRef,
+  PHOTO_REF_PREFIX,
+} = await import("../src/lib/photoStore.js");
+
+{
+  const files = new Map();
+  installTestPhotoStore({
+    put: async (id, data) => { files.set(id, data); },
+    get: async (id) => files.get(id),
+    delete: async (id) => { files.delete(id); },
+    list: async () => [...files.keys()],
+  });
+  const tiny = "data:image/jpeg;base64,QQ==";
+  const kept = await savePhoto(tiny);
+  const orphan = await savePhoto(tiny);
+  const pending = await savePhoto(tiny);
+  releasePhotoRef(kept);
+  releasePhotoRef(orphan);
+  // pending stays held, as a capture would be before it is written to storage
+  localStorage.clear();
+  localStorage.setItem("dayflow_log", JSON.stringify({ date: TODAY, snaps: [{ id: "s1", url: kept }], meals: [], notes: "" }));
+  localStorage.setItem("xlife_cloud_uploaded_photos:abc", JSON.stringify([orphan]));
+  const collected = collectReferencedPhotoRefs(localStorage);
+  ok("U6 upload cache does not keep a deleted record's file", !collected.uncertain && collected.refs.has(kept) && !collected.refs.has(orphan));
+  const planned = planOrphanPhotoSweep({ referenced: collected.refs, stored: await listPhotoRefs(), held: [pending], uncertain: false });
+  ok("U6 plan deletes only unreferenced unheld files", planned.deleteRefs.includes(orphan) && !planned.deleteRefs.includes(kept) && !planned.deleteRefs.includes(pending) && planned.skip === "");
+  const blocked = planOrphanPhotoSweep({ referenced: collected.refs, stored: await listPhotoRefs(), uncertain: true });
+  ok("U6 uncertain references delete nothing", blocked.deleteRefs.length === 0 && blocked.skip === "uncertain");
+  const unsanitary = planOrphanPhotoSweep({ referenced: [], stored: [`${PHOTO_REF_PREFIX}../secret`], uncertain: false });
+  ok("U6 unsanitary paths are not deleted", unsanitary.deleteRefs.length === 0);
+  const swept = await sweepOrphanPhotos({ storage: localStorage });
+  ok("U6 sweep removes orphan and keeps referenced plus held", swept.skipped === "" && swept.deleted.includes(orphan) && !swept.deleted.includes(kept) && !swept.deleted.includes(pending) && await hasPhoto(kept) && await hasPhoto(pending) && !(await hasPhoto(orphan)));
+  localStorage.setItem("dayflow_snaps", `{not-json ${orphan}`);
+  files.set("protected", tiny);
+  const unsafe = await sweepOrphanPhotos({ storage: localStorage });
+  ok("U6 unreadable record with a photo prefix skips all deletes", unsafe.skipped === "uncertain" && unsafe.deleted.length === 0 && files.has("protected"));
+  localStorage.removeItem("dayflow_snaps");
+  localStorage.setItem("dayflow_log", JSON.stringify({ date: TODAY, snaps: [{ url: kept }], meals: [{ photo_url: "data:image/jpeg;base64,LEGACY" }], notes: "" }));
+  const inline = await sweepOrphanPhotos({ storage: localStorage });
+  ok("U6 inline photos in records are left untouched", inline.skipped === "" && localStorage.getItem("dayflow_log").includes("data:image/jpeg;base64,LEGACY") && await hasPhoto(kept));
+  installTestPhotoStore(null);
+}
+
 console.log(results.join("\n"));
 if (results.some((r) => r.startsWith("FAIL"))) process.exit(1);
